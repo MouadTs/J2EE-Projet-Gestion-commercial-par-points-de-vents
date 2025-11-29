@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Liste des Produits & Commandes</title>
+    <!-- Bootstrap pour un design propre -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        .loading { cursor: wait; opacity: 0.6; }
+    </style>
+</head>
+<body class="bg-light">
+
+<div class="container mt-5">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2 class="text-primary">Gestion des Ventes</h2>
+        <button onclick="logout()" class="btn btn-outline-danger">Déconnexion</button>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="card-header bg-dark text-white">
+            <h5 class="mb-0">Stock Disponible (Fusion Stock + Commercial)</h5>
+        </div>
+        <div class="card-body">
+            <table class="table table-hover table-bordered align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>Code Produit</th>
+                        <th>Nom Produit</th>
+                        <th>Prix Unitaire</th>
+                        <th>Stock Actuel</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="tableBody">
+                    <!-- Les lignes sont générées par JavaScript -->
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- JAVASCRIPT : C'est ici que la logique se trouve -->
+<script>
+    // Récupérer le token stocké lors du login
+    const jwtToken = localStorage.getItem('jwtToken');
+
+    // Sécurité : Si pas de token, retour au login
+    if (!jwtToken) {
+        window.location.href = '/view/login';
+    }
+
+    const headers = {
+        'Authorization': 'Bearer ' + jwtToken
+    };
+
+    // --- 1. CHARGEMENT DES DONNEES (FUSION) ---
+    function chargerProduits() {
+        fetch('/produits/fusion', { method: 'GET', headers: headers })
+        .then(response => {
+            if (response.status === 403) { logout(); } // Token expiré
+            return response.json();
+        })
+        .then(data => {
+            const tbody = document.getElementById('tableBody');
+            tbody.innerHTML = ''; // Vider le tableau
+
+            data.forEach(produit => {
+                tbody.innerHTML += `
+                    <tr>
+                        <td><strong>${produit.codePdt}</strong></td>
+                        <td>${produit.nomPdt}</td>
+                        <td class="text-success fw-bold">${produit.prixPdt} DH</td>
+                        <td>
+                            <span class="badge ${produit.qtePdt > 0 ? 'bg-primary' : 'bg-danger'}">
+                                ${produit.qtePdt}
+                            </span>
+                        </td>
+                        <td>
+                            <div class="d-flex gap-2">
+                                <input type="number" id="qte-${produit.codePdt}" 
+                                       class="form-control" style="width: 80px;" 
+                                       value="1" min="1" max="${produit.qtePdt}">
+                                
+                                <button class="btn btn-success btn-sm" 
+                                        onclick="passerCommande(${produit.codePdt}, '${produit.nomPdt}')"
+                                        ${produit.qtePdt <= 0 ? 'disabled' : ''}>
+                                    Commander
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+        })
+        .catch(err => console.error("Erreur API:", err));
+    }
+
+    // --- 2. FONCTION PRINCIPALE : COMMANDER (Les 3 étapes demandées) ---
+    async function passerCommande(codePdt, nomPdt) {
+        const qteInput = document.getElementById(`qte-${codePdt}`);
+        const qte = qteInput.value;
+
+        if (!confirm(`Confirmer la commande de ${qte} x ${nomPdt} ?`)) return;
+
+        try {
+            // Indicateur visuel de chargement
+            document.body.style.cursor = 'wait';
+
+            // --- ETAPE A : Soustraire la quantité (Appel vers Gestion Stock via Orchestrateur) ---
+            console.log("Étape 1 : Mise à jour du stock...");
+            const responseStock = await fetch(`/produits/stocks/update/${codePdt}/${qte}`, {
+                method: 'PUT',
+                headers: headers
+            });
+
+            if (!responseStock.ok) throw new Error("Échec de la mise à jour du stock !");
+            
+            // --- ETAPE B : Ajouter la ligne de commande (Appel vers Gestion Commercial via Orchestrateur) ---
+            console.log("Étape 2 : Création de la commande...");
+            const responseCmd = await fetch(`/produits/commandes/add/${codePdt}/${qte}`, {
+                method: 'POST',
+                headers: headers
+            });
+
+            if (!responseCmd.ok) throw new Error("Échec de l'enregistrement de la commande !");
+
+            // --- ETAPE C : Afficher/Télécharger la facture PDF ---
+            console.log("Étape 3 : Génération du PDF...");
+            const responsePdf = await fetch(`/produits/facture/${codePdt}/${qte}`, {
+                method: 'GET',
+                headers: headers
+            });
+
+            if (responsePdf.ok) {
+                // Conversion de la réponse binaire en fichier téléchargeable
+                const blob = await responsePdf.blob();
+                const url = window.URL.createObjectURL(blob);
+                
+                // Création d'un lien invisible pour forcer le téléchargement
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `Facture_${nomPdt}_${Date.now()}.pdf`;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                
+                alert("Commande réussie ! La facture a été téléchargée.");
+                
+                // Recharger le tableau pour voir le stock diminuer
+                chargerProduits();
+            } else {
+                throw new Error("Erreur lors de la génération du PDF");
+            }
+
+        } catch (error) {
+            alert("ERREUR : " + error.message);
+        } finally {
+            document.body.style.cursor = 'default';
+        }
+    }
+
+    function logout() {
+        localStorage.removeItem('jwtToken');
+        window.location.href = '/view/login';
+    }
+
+    // Lancer le chargement au démarrage de la page
+    chargerProduits();
+</script>
+
+</body>
+</html>
